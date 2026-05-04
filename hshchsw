@@ -1,0 +1,237 @@
+local library = loadstring(game:HttpGet("https://raw.githubusercontent.com/liebertsx/Tora-Library/main/src/librarynew",true))()
+local tab = library:CreateWindow("NducNo1")
+
+-- Kill Aura - Tấn công TẤT CẢ (Mob + NPC + Nguyên Liệu)
+-- Mob/NPC: Gây sát thương dựa trên Level & chỉ số của NGƯỜI CHƠI (không giết ngay)
+-- Nguyên liệu: Phá hủy ngay lập tức
+
+local AttackRange = 800
+local AttackCooldown = 0.5
+local AttackHPPercent = 100
+local AttackMode = "Vector3"
+local FireAbilitiesEnabled = true
+local KillAuraEnabled = false
+
+-- Nút bật/tắt Kill Aura (chỉ 1 nút duy nhất)
+tab:AddToggle({
+    text = "Kill Aura",
+    flag = "killaura",
+    callback = function(v)
+        KillAuraEnabled = v
+        if v then
+            print("[Kill Aura] Đã BẬT")
+        else
+            print("[Kill Aura] Đã TẮT")
+        end
+    end
+})
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+local RS = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+-- Gộp tất cả thư mục cần farm vào 1 danh sách
+local TargetFolders = {}
+
+-- Thêm thư mục Mob
+local mobsFolder = workspace:FindFirstChild("Mobs") or workspace:FindFirstChild("NPCs")
+if mobsFolder then table.insert(TargetFolders, mobsFolder) end
+
+-- Thêm thư mục Nguyên Liệu (cỏ, cây, đá, quặng...)
+local farmFolder = workspace:FindFirstChild("Resources")
+    or workspace:FindFirstChild("Nodes")
+    or workspace:FindFirstChild("Ores")
+    or workspace:FindFirstChild("Trees")
+    or workspace:FindFirstChild("Rocks")
+    or workspace:FindFirstChild("Grass")
+    or workspace:FindFirstChild("Farms")
+if farmFolder then table.insert(TargetFolders, farmFolder) end
+
+-- Nếu không tìm thấy thư mục nào, dùng workspace
+if #TargetFolders == 0 then
+    table.insert(TargetFolders, workspace)
+    warn("[Kill Aura] Không tìm thấy thư mục cụ thể, dùng toàn bộ workspace")
+end
+
+print("[Kill Aura] Target folders: " .. #TargetFolders)
+
+-- Remote
+local hitRemote = nil
+local abilityRemote = nil
+local damageRemote = nil
+
+local function findRemotes()
+    pcall(function()
+        hitRemote = RS:WaitForChild("CombatSystem", 10)
+            and RS.CombatSystem:WaitForChild("Remotes", 5)
+            and RS.CombatSystem.Remotes:WaitForChild("RequestHit", 5)
+    end)
+
+    pcall(function()
+        abilityRemote = RS:WaitForChild("AbilitySystem", 10)
+            and RS.AbilitySystem:WaitForChild("Remotes", 5)
+            and RS.AbilitySystem.Remotes:WaitForChild("RequestAbility", 5)
+    end)
+    
+    pcall(function()
+        damageRemote = RS:WaitForChild("DamageEvent", 10)
+            or RS:WaitForChild("DealDamage", 10)
+            or RS:WaitForChild("DamageRemote", 10)
+            or RS.CombatSystem.Remotes:WaitForChild("DealDamage", 5)
+    end)
+
+    if hitRemote then print("[Kill Aura] Hit Remote: OK") else warn("[Kill Aura] Hit Remote: FAIL") end
+    if abilityRemote then print("[Kill Aura] Ability Remote: OK") else warn("[Kill Aura] Ability Remote: FAIL") end
+    if damageRemote then print("[Kill Aura] Damage Remote: OK") else warn("[Kill Aura] Damage Remote: NOT FOUND") end
+end
+
+task.spawn(findRemotes)
+
+local lastAttackTime = 0
+
+local function fireAbilities()
+    if not abilityRemote then return end
+    pcall(function()
+        abilityRemote:FireServer()
+    end)
+end
+
+local function getPlayerStats()
+    local char = LocalPlayer.Character
+    if not char then return 1, 10 end
+    
+    local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
+    if leaderstats then
+        local level = leaderstats:FindFirstChild("Level") or leaderstats:FindFirstChild("LVL")
+        local damage = leaderstats:FindFirstChild("Damage") or leaderstats:FindFirstChild("Strength") or leaderstats:FindFirstChild("Attack")
+        
+        local lvl = (level and level.Value) or 1
+        local dmg = (damage and damage.Value) or 10
+        
+        return lvl, dmg
+    end
+    
+    local levelAttr = char:GetAttribute("Level") or char:GetAttribute("LVL")
+    local dmgAttr = char:GetAttribute("Damage") or char:GetAttribute("Strength") or char:GetAttribute("Attack")
+    
+    if levelAttr then return tonumber(levelAttr) or 1, tonumber(dmgAttr) or 10 end
+    
+    local levelVal = LocalPlayer:GetAttribute("Level")
+    local dmgVal = LocalPlayer:GetAttribute("Damage")
+    
+    return tonumber(levelVal) or 1, tonumber(dmgVal) or 10
+end
+
+local function calculateDamage()
+    local level, baseDamage = getPlayerStats()
+    local levelBonus = level * 5
+    local totalDamage = baseDamage + levelBonus
+    local randomBonus = math.random(-5, 5)
+    totalDamage = totalDamage + randomBonus
+    return math.max(totalDamage, 1)
+end
+
+local function isValidTarget(obj, char)
+    if not obj:IsA("Model") then return false end
+    if obj == char then return false end
+    if obj.Name == "Dummy" then return false end
+    
+    local hrp = obj:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    
+    local hum = obj:FindFirstChildOfClass("Humanoid")
+    
+    if hum then
+        if hum.Health <= 0 then return false end
+        local hpPct = (hum.Health / hum.MaxHealth) * 100
+        if hpPct > AttackHPPercent then return false end
+    else
+        local health = obj:GetAttribute("Health") or obj:GetAttribute("HP")
+        if health and tonumber(health) and tonumber(health) <= 0 then
+            return false
+        end
+    end
+    
+    return true
+end
+
+local function isMob(obj)
+    local hum = obj:FindFirstChildOfClass("Humanoid")
+    return hum ~= nil
+end
+
+local function damageMob(obj)
+    local damage = calculateDamage()
+    
+    if damageRemote then
+        damageRemote:FireServer(obj, damage)
+        return
+    end
+    
+    if hitRemote then
+        pcall(function()
+            hitRemote:FireServer(obj, damage)
+        end)
+        return
+    end
+end
+
+RunService.Heartbeat:Connect(function()
+    if not KillAuraEnabled then return end
+    if not hitRemote then return end
+
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return end
+
+    local now = tick()
+    if now - lastAttackTime < AttackCooldown then return end
+    
+    lastAttackTime = now
+
+    for _, folder in ipairs(TargetFolders) do
+        if not folder then continue end
+        
+        for _, obj in ipairs(folder:GetChildren()) do
+            if not isValidTarget(obj, char) then continue end
+            
+            local objHrp = obj:FindFirstChild("HumanoidRootPart")
+            if not objHrp then continue end
+            
+            local dist = (hrp.Position - objHrp.Position).Magnitude
+            if dist > AttackRange then continue end
+
+            if isMob(obj) then
+                pcall(function()
+                    if AttackMode == "Vector3" then
+                        hitRemote:FireServer(obj:GetPivot().Position)
+                    else
+                        hitRemote:FireServer(obj)
+                    end
+                    damageMob(obj)
+                end)
+            else
+                pcall(function()
+                    if AttackMode == "Vector3" then
+                        hitRemote:FireServer(obj:GetPivot().Position)
+                    else
+                        hitRemote:FireServer(obj)
+                    end
+                end)
+            end
+
+            if FireAbilitiesEnabled then
+                fireAbilities()
+            end
+        end
+    end
+end)
+
+print("[Kill Aura] Script loaded! Sử dụng nút Kill Aura để bật/tắt")
+
+library:Init()
